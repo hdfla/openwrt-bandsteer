@@ -1,0 +1,13 @@
+{
+	"admin/network/bandsteer": {
+		"title": "Band Steering",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "bandsteer
+		},
+		"depends": {
+			"acl": [ "luci-app-bandsteer" ]
+ 		}
+	}
+}

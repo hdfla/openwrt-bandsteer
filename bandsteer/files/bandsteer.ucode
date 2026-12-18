@@ -1,0 +1,83 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: MIT
+'use strict';
+
+import { connect } from 'ubus';
+import { cursor } from 'uci';
+
+const BSS_TRANSITION = 0x08;
+const ubus = connect();
+const uci = cursor();
+const config = uci.get_all('bandsteer', 'config');
+
+if (!config || config.enabled != '1')
+	exit(0);
+
+const MIN_SIGNAL = config?.min_signal ? +config.min_signal : -65;
+const IFACES = config?.interfaces || [];
+if (length(IFACES) == 0) exit(0);
+
+// Map UCI wifi-iface sections to hostapd ubus objects dynamically
+const wireless_status = ubus.call('network.wireless', 'status') || {};
+const iface_to_hostapd = {};
+
+for (let radio, rstatus in wireless_status) {
+    if (!rstatus.interfaces) continue;
+    for (let iface_info in rstatus.interfaces) {
+        let section = iface_info.section;
+        let ifname = iface_info.ifname;
+        if (section && ifname) {
+            iface_to_hostapd[section] = 'hostapd.' + ifname;
+        }
+    }
+}
+
+const ssids = {};
+for (let iface in IFACES) {
+    let host = iface_to_hostapd[iface];
+    if (!host) continue;
+    let status = ubus.call(host, 'get_status');
+    if (!status || status.status != 'ENABLED') continue;
+    let ssid = status.ssid;
+    if (!ssid) continue;
+    if (!ssids[ssid]) ssids[ssid] = [];
+    push(ssids[ssid], { host, status });
+}
+
+for (let ssid, bands in ssids) {
+    if (length(bands) < 2) continue;
+    
+    // Sort by frequency (2.4 -> 5 -> 6 GHz)
+    for (let i = 0; i < length(bands) - 1; i++) {
+        for (let j = i + 1; j < length(bands); j++) {
+            if (bands[i].status.frequency > bands[j].status.frequency) {
+                let temp = bands[i]; bands[i] = bands[j]; bands[j] = temp;
+            }
+        }
+    }
+    
+    // Steer lower bands to higher bands
+    for (let i = 0; i < length(bands) - 1; i++) {
+        let from_band = bands[i];
+        let clients = ubus.call(from_band.host, 'get_clients')?.clients;
+        if (!clients) continue;
+        
+        let neighbors = [];
+        for (let j = i + 1; j < length(bands); j++) {
+            let target = ubus.call(bands[j].host, 'rrm_nr_get_own')?.value?.[2];
+            if (target) push(neighbors, target);
+        }
+        if (length(neighbors) == 0) continue;
+        
+        for (let addr, client in clients) {
+            if (!client.authorized || client.signal < MIN_SIGNAL) continue;
+            let ext_cap = client.extended_capabilities;
+            if (!ext_cap || !(ext_cap[2] & BSS_TRANSITION)) continue;
+
+            ubus.call(from_band.host, 'bss_transition_request', {
+                addr, disassociation_imminent: false, validity_period: 100,
+                abridged: true, neighbors: neighbors,
+            });
+        }
+    }
+}

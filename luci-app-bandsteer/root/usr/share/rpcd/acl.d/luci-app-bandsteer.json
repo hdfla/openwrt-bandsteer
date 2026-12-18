@@ -1,0 +1,13 @@
+{
+	"luci-app-bandsteer": {
+		"description": "Grant access to Band Steering configuration",
+		"read": {
+			"ubus": { "bandsteer": [ "apply_prereqs" ] },
+			"uci": [ "bandsteer", "wireless" ]
+		},
+		"write": {
+			"uci": [ "bandsteer", "wireless" ]
+		}
+	}
+}
+
