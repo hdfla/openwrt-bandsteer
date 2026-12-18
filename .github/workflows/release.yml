@@ -39,7 +39,7 @@ jobs:
         with:
           package-name: ${{ matrix.package }}
           package-dir: ${{ matrix.package }}
-          sdk-version: 24.10.8          # 24.10 uses apk -> produces .apk
+          sdk-version: 25.12.6          # 24.10 uses apk -> produces .apk
           sdk-target: x86               # noarch (PKGARCH:=all): any target works
           sdk-subtarget: '64'
           feeds-update: base luci       # base feed is REQUIRED (lua/ucode/etc.)
