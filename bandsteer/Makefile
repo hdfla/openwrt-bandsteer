@@ -13,11 +13,12 @@ define Package/bandsteer
   CATEGORY:=Network
   TITLE:=Simple 802.11v band steering daemon
   DEPENDS:=+ucode-mod-ubus +ucode-mod-uci
+  PKGARCH:=all
 endef
 
 define Package/bandsteer/description
-  A robust 802.11v band steering daemon for OpenWrt. Automatically asks 
-  dual-band clients to move to higher bands (5GHz/6GHz) using polite 
+  A simple 802.11v band steering daemon for OpenWrt. Automatically asks 
+  dual-band clients to move to higher bands (5GHz/6GHz) using 
   BSS transition requests.
 endef
 
@@ -27,13 +28,13 @@ endef
 define Package/bandsteer/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) ./files/bandsteer.ucode $(1)/usr/bin/bandsteer
-	
+
 	$(INSTALL_DIR) $(1)/usr/libexec
 	$(INSTALL_BIN) ./files/bandsteer-daemon.sh $(1)/usr/libexec/bandsteer-daemon.sh
-	
+
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/bandsteer.init $(1)/etc/init.d/bandsteer
-	
+
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/bandsteer.config $(1)/etc/config/bandsteer
 endef
