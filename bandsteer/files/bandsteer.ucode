@@ -4,6 +4,7 @@
 
 import { connect } from 'ubus';
 import { cursor } from 'uci';
+import { readfile } from 'fs';
 
 const BSS_TRANSITION = 0x08;
 const ubus = connect();
@@ -14,70 +15,89 @@ if (!config || config.enabled != '1')
 	exit(0);
 
 const MIN_SIGNAL = config?.min_signal ? +config.min_signal : -65;
-const IFACES = config?.interfaces || [];
-if (length(IFACES) == 0) exit(0);
+const SOURCE_IFACES = config?.source_ifaces || [];
+const TARGET_IFACES = config?.target_ifaces || [];
+
+if (length(SOURCE_IFACES) == 0 || length(TARGET_IFACES) == 0) exit(0);
+
+function log_msg(msg) {
+	ubus.call('log', 'add', {
+		facility: 'daemon', severity: 'info',
+		message: 'bandsteer: ' + msg
+	});
+}
+
+function get_hostname(mac) {
+	let leases = readfile('/tmp/dhcp.leases');
+	if (!leases) return 'Unknown';
+	let lines = split(leases, '\n');
+	for (let line in lines) {
+		let parts = split(line, ' ');
+		if (length(parts) >= 4 && parts[1] == mac) return parts[3];
+	}
+	return 'Unknown';
+}
 
 // Map UCI wifi-iface sections to hostapd ubus objects dynamically
 const wireless_status = ubus.call('network.wireless', 'status') || {};
 const iface_to_hostapd = {};
 
 for (let radio, rstatus in wireless_status) {
-    if (!rstatus.interfaces) continue;
-    for (let iface_info in rstatus.interfaces) {
-        let section = iface_info.section;
-        let ifname = iface_info.ifname;
-        if (section && ifname) {
-            iface_to_hostapd[section] = 'hostapd.' + ifname;
-        }
-    }
+	if (!rstatus.interfaces) continue;
+	for (let iface_info in rstatus.interfaces) {
+		let section = iface_info.section;
+		let ifname = iface_info.ifname;
+		if (section && ifname) iface_to_hostapd[section] = 'hostapd.' + ifname;
+	}
 }
 
 const ssids = {};
-for (let iface in IFACES) {
-    let host = iface_to_hostapd[iface];
-    if (!host) continue;
-    let status = ubus.call(host, 'get_status');
-    if (!status || status.status != 'ENABLED') continue;
-    let ssid = status.ssid;
-    if (!ssid) continue;
-    if (!ssids[ssid]) ssids[ssid] = [];
-    push(ssids[ssid], { host, status });
+function add_iface(iface_list, role) {
+	for (let iface in iface_list) {
+		let host = iface_to_hostapd[iface];
+		if (!host) continue;
+		let status = ubus.call(host, 'get_status');
+		if (!status || status.status != 'ENABLED') continue;
+		let ssid = status.ssid;
+		if (!ssid) continue;
+		if (!ssids[ssid]) ssids[ssid] = { sources: [], targets: [] };
+		push(ssids[ssid][role], { host, status });
+	}
 }
+
+add_iface(SOURCE_IFACES, 'sources');
+add_iface(TARGET_IFACES, 'targets');
 
 for (let ssid, bands in ssids) {
-    if (length(bands) < 2) continue;
-    
-    // Sort by frequency (2.4 -> 5 -> 6 GHz)
-    for (let i = 0; i < length(bands) - 1; i++) {
-        for (let j = i + 1; j < length(bands); j++) {
-            if (bands[i].status.frequency > bands[j].status.frequency) {
-                let temp = bands[i]; bands[i] = bands[j]; bands[j] = temp;
-            }
-        }
-    }
-    
-    // Steer lower bands to higher bands
-    for (let i = 0; i < length(bands) - 1; i++) {
-        let from_band = bands[i];
-        let clients = ubus.call(from_band.host, 'get_clients')?.clients;
-        if (!clients) continue;
-        
-        let neighbors = [];
-        for (let j = i + 1; j < length(bands); j++) {
-            let target = ubus.call(bands[j].host, 'rrm_nr_get_own')?.value?.[2];
-            if (target) push(neighbors, target);
-        }
-        if (length(neighbors) == 0) continue;
-        
-        for (let addr, client in clients) {
-            if (!client.authorized || client.signal < MIN_SIGNAL) continue;
-            let ext_cap = client.extended_capabilities;
-            if (!ext_cap || !(ext_cap[2] & BSS_TRANSITION)) continue;
+	if (length(bands.sources) == 0 || length(bands.targets) == 0) continue;
 
-            ubus.call(from_band.host, 'bss_transition_request', {
-                addr, disassociation_imminent: false, validity_period: 100,
-                abridged: true, neighbors: neighbors,
-            });
-        }
-    }
+	let neighbors = [];
+	for (let t in bands.targets) {
+		let target = ubus.call(t.host, 'rrm_nr_get_own')?.value?.[2];
+		if (target) push(neighbors, target);
+	}
+	if (length(neighbors) == 0) continue;
+
+	for (let s in bands.sources) {
+		let from_band = bands.sources[s];
+		let clients = ubus.call(from_band.host, 'get_clients')?.clients;
+		if (!clients) continue;
+
+		for (let addr, client in clients) {
+			if (!client.authorized || client.signal < MIN_SIGNAL) continue;
+			let ext_cap = client.extended_capabilities;
+			if (!ext_cap || !(ext_cap[2] & BSS_TRANSITION)) continue;
+
+			let hostname = get_hostname(addr);
+
+			ubus.call(from_band.host, 'bss_transition_request', {
+				addr, disassociation_imminent: false, validity_period: 100,
+				abridged: true, neighbors: neighbors,
+			});
+
+			log_msg(sprintf("Steering request -> %s (%s) | From: %s",
+				addr, hostname, from_band.status.frequency + "MHz"));
+		}
+	}
 }
+
