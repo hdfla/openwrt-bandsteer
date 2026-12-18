@@ -15,107 +15,44 @@ concurrency:
 
 jobs:
   build:
-    name: Build .${{ matrix.ext }} (SDK ${{ matrix.sdk_ver }})
-    # Pinned: ubuntu-latest is 26.04 (uutils coreutils); 23.05 prereq wants GNU 'install'.
+    name: Build ${{ matrix.package }} (.apk)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # opkg-based SDK -> .ipk (for OpenWrt 23.05 and older)
-          - ext: ipk
-            sdk_ver: 23.05.6
-            sdk_url: https://downloads.openwrt.org/releases/23.05.6/targets/x86/64/openwrt-sdk-23.05.6-x86-64_gcc-12.3.0_musl.Linux-x86_64.tar.xz
-            tar_opt: --xz
-            luci_branch: openwrt-23.05
-          # apk-based SDK -> .apk (for OpenWrt 24.10 and newer)
-          - ext: apk
-            sdk_ver: 24.10.8
-            sdk_url: https://downloads.openwrt.org/releases/24.10.8/targets/x86/64/openwrt-sdk-24.10.8-x86-64_gcc-13.3.0_musl.Linux-x86_64.tar.zst
-            tar_opt: --zstd
-            luci_branch: openwrt-24.10
-
+        package: [ bandsteer, luci-app-bandsteer ]
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          path: src
+      - uses: actions/checkout@v4
 
-      - name: Install build prerequisites
+      # Give the LuCI app the same clean version as the daemon (otherwise
+      # luci.mk invents a git/timestamp version). The action copies this dir.
+      - name: Align LuCI app version with daemon
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
-            gettext git libncurses-dev libssl-dev python3-setuptools rsync swig \
-            unzip zlib1g-dev file wget zstd xz-utils
-
-      - name: Download and extract SDK
-        run: |
-          curl -fL --retry 3 -o sdk.tar "${{ matrix.sdk_url }}"
-          mkdir sdk
-          tar ${{ matrix.tar_opt }} -xf sdk.tar --strip-components=1 -C sdk
-          rm sdk.tar
-
-      - name: Add packages to SDK
-        run: |
-          cp -a src/bandsteer src/luci-app-bandsteer sdk/package/
-          # Stamp the LuCI app with the daemon's version (else luci.mk uses git/timestamp).
-          VER=$(sed -n 's/^PKG_VERSION:=//p' src/bandsteer/Makefile)
-          REL=$(sed -n 's/^PKG_RELEASE:=//p' src/bandsteer/Makefile)
+          VER=$(sed -n 's/^PKG_VERSION:=//p' bandsteer/Makefile)
+          REL=$(sed -n 's/^PKG_RELEASE:=//p' bandsteer/Makefile)
           sed -i -e "/feeds\/luci\/luci.mk/i PKG_VERSION:=${VER}" \
                  -e "/feeds\/luci\/luci.mk/i PKG_RELEASE:=${REL}" \
-            sdk/package/luci-app-bandsteer/Makefile
+            luci-app-bandsteer/Makefile
 
-      - name: Update feeds and configure
-        run: |
-          cd sdk
-          echo "src-git luci https://github.com/openwrt/luci.git;${{ matrix.luci_branch }}" > feeds.conf
-          ./scripts/feeds update luci
-          ./scripts/feeds install -a -p luci
-          echo "CONFIG_PACKAGE_bandsteer=m" >> .config
-          echo "CONFIG_PACKAGE_luci-app-bandsteer=m" >> .config
-          # Pull liblua into the build graph so lua.h is staged before lucihttp.
-          echo "CONFIG_PACKAGE_liblucihttp-lua=m" >> .config
-          make defconfig || make defconfig FORCE=1
-
-      - name: Build packages
-        run: |
-          cd sdk
-          # Targets are PATH-based (package/utils/lua/compile), not name-based.
-          # Locate lua and build it first so its headers are staged before
-          # lucihttp's optional Lua binding compiles. Guarded: if not found,
-          # the liblucihttp-lua=m seed above still pulls lua in via deps.
-          LUA_MK=$(find package -type f -path '*/lua/Makefile' | head -n1)
-          if [ -n "$LUA_MK" ]; then
-            LUA_PKG=$(dirname "$LUA_MK")
-            make -j"$(nproc)" "$LUA_PKG/compile" V=s \
-              || make -j1 "$LUA_PKG/compile" V=sc FORCE=1
-          fi
-          make -j"$(nproc)" package/bandsteer/compile package/luci-app-bandsteer/compile V=s \
-            || make -j1 package/bandsteer/compile package/luci-app-bandsteer/compile V=sc FORCE=1
-
-      - name: Collect packages
-        run: |
-          mkdir -p out
-          find sdk/bin/packages -type f \
-            \( -name "bandsteer*.${{ matrix.ext }}" -o -name "luci-app-bandsteer*.${{ matrix.ext }}" \) \
-            -exec cp -v {} out/ \;
-          ls -lh out/
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+      - name: Build ${{ matrix.package }}
+        uses: nooblk-98/openwrt-package-compile-action@v1
         with:
-          name: packages-${{ matrix.ext }}
-          path: out/*
-          if-no-files-found: error
+          package-name: ${{ matrix.package }}
+          package-dir: ${{ matrix.package }}
+          sdk-version: 24.10.8          # 24.10 uses apk -> produces .apk
+          sdk-target: x86               # noarch (PKGARCH:=all): any target works
+          sdk-subtarget: '64'
+          feeds-update: base luci       # base feed is REQUIRED (lua/ucode/etc.)
+          feeds-install: ''             # override the action's comgt/sms-tool default
+          feeds-install-all-from: base luci
+          artifact-name: ${{ matrix.package }}-apk
 
   release:
     name: Publish release
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
