@@ -16,8 +16,7 @@ concurrency:
 jobs:
   build:
     name: Build .${{ matrix.ext }} (SDK ${{ matrix.sdk_ver }})
-    # ubuntu-latest is now 26.04, which ships uutils coreutils;
-    # the 23.05 SDK prereq only accepts GNU 'install' and fails there.
+    # Pinned: ubuntu-latest is 26.04 (uutils coreutils); 23.05 prereq wants GNU 'install'.
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -60,9 +59,7 @@ jobs:
       - name: Add packages to SDK
         run: |
           cp -a src/bandsteer src/luci-app-bandsteer sdk/package/
-
-          # Give the LuCI app the same clean version as the daemon (otherwise
-          # luci.mk generates a git/timestamp version).
+          # Stamp the LuCI app with the daemon's version (else luci.mk uses git/timestamp).
           VER=$(sed -n 's/^PKG_VERSION:=//p' src/bandsteer/Makefile)
           REL=$(sed -n 's/^PKG_RELEASE:=//p' src/bandsteer/Makefile)
           sed -i -e "/feeds\/luci\/luci.mk/i PKG_VERSION:=${VER}" \
@@ -72,27 +69,30 @@ jobs:
       - name: Update feeds and configure
         run: |
           cd sdk
-          # Only the luci feed is needed (luci.mk + luci-base).
           echo "src-git luci https://github.com/openwrt/luci.git;${{ matrix.luci_branch }}" > feeds.conf
           ./scripts/feeds update luci
           ./scripts/feeds install -a -p luci
           echo "CONFIG_PACKAGE_bandsteer=m" >> .config
           echo "CONFIG_PACKAGE_luci-app-bandsteer=m" >> .config
-          # FIX (lua.h): lucihttp builds an optional Lua binding; select it so
-          # liblua enters the build graph and lua.h is staged before lucihttp.
+          # Pull liblua into the build graph so lua.h is staged before lucihttp.
           echo "CONFIG_PACKAGE_liblucihttp-lua=m" >> .config
           make defconfig || make defconfig FORCE=1
 
       - name: Build packages
         run: |
           cd sdk
-          # FIX (lua.h): stage Lua headers before anything else.
-          # FIX (install): FORCE=1 is OpenWrt's documented prereq override, used
-          # only as fallback on images with uutils coreutils instead of GNU.
-          make -j"$(nproc)" package/lua/compile V=s \
-            || make -j1 package/lua/compile V=sc FORCE=1
+          # Targets are PATH-based (package/utils/lua/compile), not name-based.
+          # Locate lua and build it first so its headers are staged before
+          # lucihttp's optional Lua binding compiles. Guarded: if not found,
+          # the liblucihttp-lua=m seed above still pulls lua in via deps.
+          LUA_MK=$(find package -type f -path '*/lua/Makefile' | head -n1)
+          if [ -n "$LUA_MK" ]; then
+            LUA_PKG=$(dirname "$LUA_MK")
+            make -j"$(nproc)" "$LUA_PKG/compile" V=s \
+              || make -j1 "$LUA_PKG/compile" V=sc FORCE=1
+          fi
           make -j"$(nproc)" package/bandsteer/compile package/luci-app-bandsteer/compile V=s \
-            || make -j1 package/bandsteer/compile package/luci-app-bandsteer/compile V=sc
+            || make -j1 package/bandsteer/compile package/luci-app-bandsteer/compile V=sc FORCE=1
 
       - name: Collect packages
         run: |
